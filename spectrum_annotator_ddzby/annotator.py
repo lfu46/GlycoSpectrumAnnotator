@@ -131,7 +131,9 @@ class SpectrumAnnotator:
                  extended_y_series: bool = True,
                  n_sequon_positions: Optional[List[int]] = None,
                  title_override: Optional[str] = None,
-                 max_fragment_charge: Optional[int] = None):
+                 max_fragment_charge: Optional[int] = None,
+                 alternative_placements: Optional[List[List[Dict]]] = None,
+                 site_note: Optional[str] = None):
         """
         Initialize the spectrum annotator.
 
@@ -156,6 +158,22 @@ class SpectrumAnnotator:
             sn_threshold: Minimum S/N for bond coverage counting (default 5.0)
             extended_y_series: Whether to generate extended Y-ion ladder for complex
                               glycans (default False = only Y0 + Y intact)
+            alternative_placements: other placements of the SAME glycans that the caller could
+                              not exclude, each a full modification list shaped like
+                              ``modifications``. When given, the glycan is drawn as NOT PLACED:
+                              every residue that carries a glycan under any placement is marked
+                              as a candidate (underlined, none bold), the glycan is written once
+                              beside the sequence, and a backbone fragment is searched for and
+                              labelled only when its m/z is the same under every placement.
+                              A c5 that carries one HexNAc under one placement and two under
+                              another would, if labelled, state the very placement the caller
+                              said is open. Y-type, oxonium and precursor ions do not depend
+                              on the placement and are unchanged. The unlabelled peaks stay
+                              visible in the spectrum. Raises ValueError when a placement's
+                              total modification mass differs from ``modifications``' (that is
+                              another composition, not another placement).
+            site_note: free text appended to the second info line (e.g. a caller's count of
+                              the fragments for and against a search's placement).
         """
         self.peptide = peptide
         self.modifications = modifications
@@ -246,6 +264,50 @@ class SpectrumAnnotator:
                 or ion.charge < self.precursor_charge
                 or '-' in ion.annotation
             ]
+
+        # Unplaced glycan (2026-12-13): keep only backbone fragments whose m/z every placement
+        # predicts, BEFORE matching, so labels, coverage, statistics and the false match rate all
+        # see the same placement-independent set.
+        self.site_note = site_note
+        self.site_unplaced = False
+        self.candidate_positions: List[int] = []
+        self.placement_dependent: List[Tuple[str, int]] = []
+        _alternatives = [list(m) for m in (alternative_placements or [])]
+        if _alternatives:
+            _total = sum(float(m.get('mass', 0)) for m in modifications)
+            for _mods_k in _alternatives:
+                if abs(sum(float(m.get('mass', 0)) for m in _mods_k) - _total) > 0.01:
+                    raise ValueError(
+                        'alternative_placements: a placement whose total modification mass differs '
+                        'from `modifications` is another composition, not another placement')
+            self.site_unplaced = True
+            self.candidate_positions = sorted({
+                pos for _mods_k in [list(modifications)] + _alternatives
+                for pos in self._detect_glycan_positions(_mods_k)})
+            _predicted = []
+            for _mods_k in _alternatives:
+                _calc_k = FragmentCalculator(peptide, _mods_k, precursor_charge,
+                                             max_fragment_charge=effective_max_fragment_charge)
+                _getter = (_calc_k.get_hcd_ions_flat if self.activation_type == "HCD"
+                           else _calc_k.get_all_ions_flat)
+                _by_key: Dict[tuple, list] = {}
+                for _t in _getter(include_neutral_losses=True, neutral_loss_types=['H2O', 'NH3'],
+                                  extended_y_series=self.extended_y_series):
+                    if _t.ion_type in ('b', 'c', 'y', 'z'):
+                        _key = (_t.ion_type, _t.ion_number, _t.charge)
+                        _by_key.setdefault(_key, []).append(_t.mz)
+                _predicted.append(_by_key)
+            _kept, _dropped = [], set()
+            for _t in self.theoretical_ions:
+                if _t.ion_type in ('b', 'c', 'y', 'z') and not all(
+                        any(abs(_t.mz - _m) < 5e-4
+                            for _m in _by_key.get((_t.ion_type, _t.ion_number, _t.charge), ()))
+                        for _by_key in _predicted):
+                    _dropped.add((_t.ion_type, _t.ion_number))
+                    continue
+                _kept.append(_t)
+            self.theoretical_ions = _kept
+            self.placement_dependent = sorted(_dropped)
 
         # Canonical match layer (Stage 1b Commit B) — primary + raw fallback.
         # Behaviour is identical to the previous two-call pattern:
@@ -662,6 +724,17 @@ class SpectrumAnnotator:
                     total[key] += counts[key]
         return self._format_glycan_counts(total)
 
+    def _unplaced_glycan_text(self) -> str:
+        """The glycan(s) of an unplaced-glycan panel, each named once: 'HexNAc + HexNAc'."""
+        names = []
+        for pos in self._detect_glycan_positions(self.modifications):
+            name = self.glycan_labels.get(pos, '')
+            if not name:
+                name = next((str(m.get('name', '')) for m in self.modifications
+                             if m.get('position') == pos), '')
+            names.append(name or 'glycan')
+        return ' + '.join(names) if names else 'glycan'
+
     def _get_ion_glycan_label(self, ion_type: str, ion_number: int) -> str:
         """Get glycan label string for a specific fragment ion.
 
@@ -923,6 +996,21 @@ class SpectrumAnnotator:
         # ylim will be adjusted after labels are placed
         ax_seq.axis('off')
 
+        # Unplaced glycan: the glycan is written once, to the right of the sequence, and the axis
+        # is widened by the room that text needs, so the sequence is never drawn over.
+        _GLYCO_COLOR = '#D2691E'
+        if self.site_unplaced:
+            _note = f"+ {self._unplaced_glycan_text()}\nnot placed"
+            _w_in = max(len(line) for line in _note.split('\n')) * FZ['frag'] * 0.62 / 72.0 + 0.08
+            _W = max(ax_seq.figure.get_size_inches()[0] * ax_seq.get_position().width, 1e-6)
+            _extra = _w_in * (len(self.peptide) + 1.0) / max(_W - _w_in, 0.3 * _W)
+            ax_seq.set_xlim(-0.5, len(self.peptide) + 0.5 + _extra)
+            # the candidates' underline is as wide as a letter, whatever the peptide's length
+            _ul_half = min(0.3, FZ['seq'] * 0.36 / 72.0 / _W * (len(self.peptide) + 1.0 + _extra))
+            ax_seq.text(len(self.peptide) + 0.45, 0.5, _note, ha='left', va='center',
+                        fontsize=FZ['frag'], fontweight='bold', fontfamily='Arial',
+                        color=_GLYCO_COLOR, linespacing=1.15)
+
         # Get fragmentation coverage by ion type -- the caller's set when supplied, else ours
         if coverage is None:
             coverage = self._get_fragmentation_coverage()
@@ -943,7 +1031,20 @@ class SpectrumAnnotator:
         for i, aa in enumerate(self.peptide):
             pos = i + 1  # 1-based
             # Highlight glycosylated residues with color only (no box)
-            if pos in self.glycan_positions:
+            if self.site_unplaced:
+                # No residue is shown as THE site: every candidate gets the glycan colour at
+                # normal weight and an underline (drawn below, at a fixed distance in points).
+                is_candidate = pos in self.candidate_positions
+                text_color = _GLYCO_COLOR if is_candidate else 'black'
+                fontweight = 'normal'
+                if is_candidate:
+                    from matplotlib.transforms import offset_copy
+                    _under = offset_copy(ax_seq.transData, fig=ax_seq.figure,
+                                         y=-FZ['seq'] * 0.62, units='points')
+                    ax_seq.plot([i + 0.5 - _ul_half, i + 0.5 + _ul_half], [0.5, 0.5],
+                                transform=_under, color=_GLYCO_COLOR, linewidth=0.8,
+                                solid_capstyle='butt')
+            elif pos in self.glycan_positions:
                 text_color = '#D2691E'  # Chocolate color for glycosylated residue
                 fontweight = 'bold'
             elif pos in self.n_sequon_positions or (pos - 1) in self.n_sequon_positions or (pos - 2) in self.n_sequon_positions:
@@ -1061,7 +1162,7 @@ class SpectrumAnnotator:
         _bbox = ax_seq.get_position()
         _axes_w_in = max(_fig_ref.get_size_inches()[0] * _bbox.width, 1e-6)
         _axes_h_in = max(_fig_ref.get_size_inches()[1] * _bbox.height, 1e-6)
-        _x_range = len(self.peptide) + 1.0
+        _x_range = ax_seq.get_xlim()[1] - ax_seq.get_xlim()[0]   # len + 1, wider when unplaced
         char_width = (FZ['frag'] * 0.62 / 72.0) / _axes_w_in * _x_range
         # Vertical step between staggered rows, sized to the label's line height against the
         # ladder's ~2.0-unit baseline y-range (the final ylim grows with the stack, which only
@@ -1221,6 +1322,13 @@ class SpectrumAnnotator:
 
         # Line 2: FMR
         info_line2 = f"FMR: {fmr.fmr_peaks*100:.1f}%"
+        if self.site_unplaced:
+            _cands = ', '.join(f'{self.peptide[p - 1]}{p}' for p in self.candidate_positions)
+            info_line2 += (f"    Glycan not placed (candidates {_cands}): "
+                           f"{len(self.placement_dependent)} placement-dependent fragments "
+                           f"not labelled")
+        if self.site_note:
+            info_line2 += f"    {self.site_note}"
 
         if ax_info is not None:
             ax_info.text(0.5, 0.75, info_line1, ha='center', va='center', fontsize=FZ['info1'],
