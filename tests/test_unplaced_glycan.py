@@ -129,3 +129,75 @@ def test_a_placed_glycan_is_still_drawn_bold_on_its_residue():
         assert 'not placed' not in ' '.join(t.get_text() for ax in fig.axes for t in ax.texts)
     finally:
         plt.close(fig)
+
+
+# --------------------------------------------------------------------------------------------------
+# show_placement_dependent: the placement-dependent peaks in one grey style (off by default)
+# --------------------------------------------------------------------------------------------------
+def _c2(mods):
+    return next(i.mz for i in FragmentCalculator(PEPTIDE, mods, CHARGE).get_all_ions_flat(
+        include_neutral_losses=False) if i.ion_type == 'c' and i.ion_number == 2 and i.charge == 1)
+
+
+def test_the_grey_set_is_off_by_default():
+    a = _annotator(alternatives=[ON_T5], extra_mz=[_c2(ON_T1)])
+    assert a.placement_dependent_matches == [] and a.placement_dependent_chance is None
+
+
+def test_grey_peaks_are_searched_under_every_placement_and_named_with_what_they_carry():
+    # c2 holds the HexNAc when it sits on T1 and nothing when it sits on T5: both peaks are there
+    a = _annotator(alternatives=[ON_T5], extra_mz=[_c2(ON_T1), _c2(ON_T5)],
+                   show_placement_dependent=True)
+    c2 = {d['label']: d for d in a.placement_dependent_matches
+          if d['fragment'] == 'c2' and d['charge'] == 1}
+    assert set(c2) == {'c2+N1', 'c2+0'}
+    assert c2['c2+N1']['placements'] == ['T1'] and c2['c2+0']['placements'] == ['T5']
+    assert abs(c2['c2+N1']['observed_mz'] - _c2(ON_T1)) < 0.01
+    # the same answer whichever placement the caller named first
+    b = _annotator(mods=ON_T5, alternatives=[ON_T1], extra_mz=[_c2(ON_T1), _c2(ON_T5)],
+                   show_placement_dependent=True)
+    assert ({(d['label'], tuple(d['placements'])) for d in a.placement_dependent_matches}
+            == {(d['label'], tuple(d['placements'])) for d in b.placement_dependent_matches})
+
+
+def test_the_grey_set_changes_nothing_the_panel_counts():
+    peaks = [_c2(ON_T1), _c2(ON_T5)]
+    off = _annotator(alternatives=[ON_T5], extra_mz=peaks)
+    on = _annotator(alternatives=[ON_T5], extra_mz=peaks, show_placement_dependent=True)
+    key = lambda a: sorted((i.ion_type, i.ion_number, i.charge, i.neutral_loss, round(i.exp_mz, 4))
+                           for i in a.matched_ions)
+    assert key(on) == key(off)
+    assert on.false_match_rate == off.false_match_rate
+    assert on._get_fragmentation_coverage() == off._get_fragmentation_coverage()
+    assert not any(i.ion_type == 'c' and i.ion_number == 2 for i in on.matched_ions)
+
+
+def test_the_chance_level_is_given_for_the_grey_set_alone():
+    a = _annotator(alternatives=[ON_T5], extra_mz=[_c2(ON_T1)], show_placement_dependent=True)
+    n, by_chance = a.placement_dependent_chance
+    assert n == len(a.placement_dependent_matches) >= 1 and by_chance >= 0.0
+
+
+def test_grey_labels_are_drawn_in_one_style_and_never_instead_of_a_coloured_one():
+    a = _annotator(alternatives=[ON_T5], extra_mz=[_c2(ON_T1), _c2(ON_T5)],
+                   show_placement_dependent=True, site_note='a note')
+    fig = a.plot()
+    try:
+        texts = [t for ax in fig.axes for t in ax.texts]
+        grey = [t for t in texts if t.get_color() == '#4D4D4D']
+        assert {'c2+N1', 'c2+0'} <= {t.get_text() for t in grey}
+        assert {t.get_fontweight() for t in grey} == {'normal'}             # one style, not bold
+        words = ' | '.join(t.get_text() for t in texts)
+        assert 'expected by chance' in words and 'dark grey' in words
+        note = next(t for t in texts if t.get_text() == 'a note')           # on a line of its own
+        assert note.get_position()[1] < 0.2
+    finally:
+        plt.close(fig)
+
+
+def test_labels_already_placed_block_a_later_set():
+    from spectrum_annotator_ddzby.annotator import resolve_peak_labels
+    assert resolve_peak_labels([(500.0, 50.0, 'x')]) == [(500.0, 50.0, 'x', 0)]
+    assert resolve_peak_labels([(500.0, 50.0, 'x')], blocked=[(505.0, 52.0)]) == []
+    far = resolve_peak_labels([(500.0, 50.0, 'x')], blocked=[(600.0, 52.0)])
+    assert far == [(500.0, 50.0, 'x', 0)]
