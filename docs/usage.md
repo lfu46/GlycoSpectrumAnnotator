@@ -63,8 +63,19 @@ annotator = SpectrumAnnotator(peptide='TAPATSAPK', modifications=on_t1,
 - a b/c/y/z fragment is searched for and labelled only when its m/z is the same under every
   placement (`annotator.placement_dependent` lists the fragments left out). Y-type, oxonium and
   precursor ions are unchanged, and the unlabelled peaks stay visible;
-- the second info line names the candidates and the number of fragments left out, then
-  `site_note`.
+- the second info line names the candidates and the number of fragments left out;
+  `site_note` is written on a third line of its own.
+
+**Trial option, off by default: `show_placement_dependent=True`.** The fragments left out are
+then searched for under every placement, and each peak that matches one is drawn in a single
+dark-grey style with the fragment and the glycan it would carry (`c5+N2`, `c5+N1`, `c5+0` for
+none), plus a thin grey tick on the sequence. No colour says which placement a peak speaks for.
+The grey peaks never replace a coloured label and stay out of the bond coverage and the false
+match rate; the second info line gives their number beside the number expected by chance for
+that set alone (the same shifted-spectrum estimate), and `annotator.placement_dependent_matches`
+lists each with the placements that predict it. Read them as candidates. With several placements
+open the set is large, and on the first real case 13 of 30 grey matches lay more than 10 ppm
+off, wider than the coloured matches of the same scans, so the chance estimate is probably low.
 
 A placement whose total mass differs from `modifications` raises `ValueError`: that is another
 composition, not another placement. The annotator does not decide which placements are open;

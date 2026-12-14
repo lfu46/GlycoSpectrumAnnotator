@@ -71,7 +71,8 @@ def resolve_peak_labels(labels,
                         max_labels: int = 50,
                         intensity_threshold_pct: float = 1.0,
                         mz_window: float = 15.0,
-                        intensity_window_pct: float = 8.0):
+                        intensity_window_pct: float = 8.0,
+                        blocked=()):
     """The spectrum panel's peak-label placement, extracted from ``plot()`` 2026-08-23.
 
     Greedy and intensity-descending: the strongest peak is placed first and overlap-blocks
@@ -87,13 +88,16 @@ def resolve_peak_labels(labels,
         max_labels / intensity_threshold_pct: the same budget and floor ``plot()`` takes.
         mz_window / intensity_window_pct: the exclusion rectangle (defaults are the deployed
             15 m/z x 8 %).
+        blocked: ``(mz, rel_intensity_pct)`` of labels already placed by an earlier call. They
+            block like placed labels and are not returned, so a second set of labels (the
+            placement-dependent ones, say) can never displace the first.
 
     Returns:
         ``[(mz, rel_intensity_pct, text, rotation_deg), ...]`` for the survivors, in placement
         order (strongest first).
     """
     kept = []
-    placed = []
+    placed = [(float(bx), float(by)) for bx, by in blocked]
     for mz, rel, text in sorted(labels, key=lambda l: -l[1]):
         if rel < intensity_threshold_pct or len(kept) >= max_labels:
             continue
@@ -133,7 +137,8 @@ class SpectrumAnnotator:
                  title_override: Optional[str] = None,
                  max_fragment_charge: Optional[int] = None,
                  alternative_placements: Optional[List[List[Dict]]] = None,
-                 site_note: Optional[str] = None):
+                 site_note: Optional[str] = None,
+                 show_placement_dependent: bool = False):
         """
         Initialize the spectrum annotator.
 
@@ -172,8 +177,21 @@ class SpectrumAnnotator:
                               visible in the spectrum. Raises ValueError when a placement's
                               total modification mass differs from ``modifications``' (that is
                               another composition, not another placement).
-            site_note: free text appended to the second info line (e.g. a caller's count of
-                              the fragments for and against a search's placement).
+            site_note: free text for the info block (e.g. a caller's count of the fragments
+                              for and against a search's placement). Written on a line of its
+                              own, below the second info line.
+            show_placement_dependent: only with ``alternative_placements`` (default False). The
+                              placement-dependent backbone fragments are then searched for under
+                              EVERY placement and the peaks that match are drawn in one dark-grey
+                              style, each labelled with the fragment and the glycan it would
+                              carry (``c5+N2``, ``c5+N1``, ``c5+0`` for none). No colour says
+                              which placement a peak speaks for, they stay out of the coloured
+                              labels, the bond coverage and the false match rate, and the info
+                              block gives their count beside the count expected by chance for
+                              that set alone. A peak that already carries a placement-independent
+                              label keeps it. ``placement_dependent_matches`` lists them with the
+                              placements that predict each. Read them as candidates: with several
+                              placements open the set is large and some matches are chance.
         """
         self.peptide = peptide
         self.modifications = modifications
@@ -269,6 +287,10 @@ class SpectrumAnnotator:
         # predicts, BEFORE matching, so labels, coverage, statistics and the false match rate all
         # see the same placement-independent set.
         self.site_note = site_note
+        self.show_placement_dependent = bool(show_placement_dependent)
+        self._placement_dependent_ions: List[list] = []     # [ion, glycan carried, placements]
+        self.placement_dependent_matches: List[Dict] = []
+        self.placement_dependent_chance: Optional[Tuple[int, float]] = None
         self.site_unplaced = False
         self.candidate_positions: List[int] = []
         self.placement_dependent: List[Tuple[str, int]] = []
@@ -285,14 +307,17 @@ class SpectrumAnnotator:
                 pos for _mods_k in [list(modifications)] + _alternatives
                 for pos in self._detect_glycan_positions(_mods_k)})
             _predicted = []
+            _per_placement = [(list(modifications), list(self.theoretical_ions))]
             for _mods_k in _alternatives:
                 _calc_k = FragmentCalculator(peptide, _mods_k, precursor_charge,
                                              max_fragment_charge=effective_max_fragment_charge)
                 _getter = (_calc_k.get_hcd_ions_flat if self.activation_type == "HCD"
                            else _calc_k.get_all_ions_flat)
                 _by_key: Dict[tuple, list] = {}
-                for _t in _getter(include_neutral_losses=True, neutral_loss_types=['H2O', 'NH3'],
-                                  extended_y_series=self.extended_y_series):
+                _ions_k = _getter(include_neutral_losses=True, neutral_loss_types=['H2O', 'NH3'],
+                                  extended_y_series=self.extended_y_series)
+                _per_placement.append((_mods_k, _ions_k))
+                for _t in _ions_k:
                     if _t.ion_type in ('b', 'c', 'y', 'z'):
                         _key = (_t.ion_type, _t.ion_number, _t.charge)
                         _by_key.setdefault(_key, []).append(_t.mz)
@@ -308,6 +333,23 @@ class SpectrumAnnotator:
                 _kept.append(_t)
             self.theoretical_ions = _kept
             self.placement_dependent = sorted(_dropped)
+            if show_placement_dependent:
+                # every distinct intact fragment of a placement-dependent bond, under each placement
+                _seen: Dict[tuple, list] = {}
+                for _mods_k, _ions_k in _per_placement:
+                    _name_k = '+'.join(f'{peptide[_p - 1]}{_p}'
+                                       for _p in self._detect_glycan_positions(_mods_k))
+                    for _t in _ions_k:
+                        if (_t.ion_type not in ('b', 'c', 'y', 'z') or _t.neutral_loss
+                                or (_t.ion_type, _t.ion_number) not in _dropped):
+                            continue
+                        _key = (_t.ion_type, _t.ion_number, _t.charge, round(_t.mz, 3))
+                        if _key not in _seen:
+                            _seen[_key] = [_t, self._glycan_carried(
+                                _t.ion_type, _t.ion_number, _mods_k, len(peptide)), []]
+                        if _name_k not in _seen[_key][2]:
+                            _seen[_key][2].append(_name_k)
+                self._placement_dependent_ions = list(_seen.values())
 
         # Canonical match layer (Stage 1b Commit B) — primary + raw fallback.
         # Behaviour is identical to the previous two-call pattern:
@@ -611,6 +653,36 @@ class SpectrumAnnotator:
             self.theoretical_ions, exp_mz, exp_intensity, tolerance_ppm
         )
 
+        # Placement-dependent fragments (opt-in): matched on their own, after everything above,
+        # so no label, coverage, statistic or false match rate of the panel sees them.
+        if self._placement_dependent_ions:
+            _info = {(t.ion_type, t.ion_number, t.charge, round(t.mz, 3)): (g, pl)
+                     for t, g, pl in self._placement_dependent_ions}
+            _theo = [t for t, _g, _pl in self._placement_dependent_ions]
+            _labelled = {round(float(i.exp_mz), 4): i for i in self.matched_ions
+                         if i.ion_type != 'precursor'}
+            for _m in match_peaks(_theo, self.exp_mz, self.exp_intensity, tolerance_ppm,
+                                  match_isotopes=False):
+                _g, _pl = _info[(_m.ion_type, _m.ion_number, _m.charge, round(_m.mz, 3))]
+                _other = _labelled.get(round(float(_m.exp_mz), 4))
+                self.placement_dependent_matches.append({
+                    'fragment': f'{_m.ion_type}{_m.ion_number}', 'ion_type': _m.ion_type,
+                    'ion_number': int(_m.ion_number), 'charge': int(_m.charge),
+                    'glycan_carried': _g,
+                    'label': (f'{_m.ion_type}{_m.ion_number}+{_g}'
+                              + ('' if _m.charge == 1 else f' {_m.charge}+')),
+                    'theoretical_mz': float(_m.mz), 'observed_mz': float(_m.exp_mz),
+                    'ppm': float(_m.mass_error_ppm), 'intensity': float(_m.exp_intensity),
+                    'placements': list(_pl),
+                    'peak_also_labelled': (self._format_annotation(_other, short=True)
+                                           if _other else ''),
+                })
+            self.placement_dependent_matches.sort(key=lambda d: d['observed_mz'])
+            _chance = calculate_false_match_rate(_theo, self.exp_mz, self.exp_intensity,
+                                                 tolerance_ppm)
+            self.placement_dependent_chance = (len(self.placement_dependent_matches),
+                                               float(_chance.avg_random_peaks))
+
         # Calculate comprehensive annotation statistics.
         # Pass the annotator's sn_threshold through so the stats function
         # uses the same filter the butterfly coverage view uses; otherwise
@@ -723,6 +795,27 @@ class SpectrumAnnotator:
                 for key in total:
                     total[key] += counts[key]
         return self._format_glycan_counts(total)
+
+    @staticmethod
+    def _glycan_carried(ion_type: str, ion_number: int, mods: List[Dict], n_residues: int) -> str:
+        """What an intact fragment carries under ONE placement: 'N1', 'N2H1', a mass, or '0'."""
+        positions = SpectrumAnnotator._detect_glycan_positions(mods)
+        if ion_type in ('b', 'c'):
+            covered = [p for p in positions if p <= ion_number]
+        else:
+            covered = [p for p in positions if p >= n_residues - ion_number + 1]
+        if not covered:
+            return '0'
+        total = {'HexNAc': 0, 'Hex': 0, 'NeuAc': 0, 'Fuc': 0}
+        mass, named = 0.0, True
+        for mod in mods:
+            if mod.get('position') in covered and SpectrumAnnotator._detect_glycan_positions([mod]):
+                counts = SpectrumAnnotator._parse_glycan_label(str(mod.get('name', '')))
+                named = named and any(counts.get(k, 0) for k in total)
+                for key in total:
+                    total[key] += counts.get(key, 0)
+                mass += float(mod.get('mass', 0))
+        return SpectrumAnnotator._format_glycan_counts(total) if named else f'{mass:.2f}'
 
     def _unplaced_glycan_text(self) -> str:
         """The glycan(s) of an unplaced-glycan panel, each named once: 'HexNAc + HexNAc'."""
@@ -1018,6 +1111,12 @@ class SpectrumAnnotator:
             coverage = {t: set(coverage.get(t) or ()) for t in ('b', 'c', 'y', 'z')}
         # Get glycan-containing (site-determining) ions
         glycan_ions = self._get_glycan_containing_ions()
+        # Placement-dependent matches (opt-in): thin dark-grey ticks without a label. They are not
+        # in `coverage`, so the bond count of the info line does not see them.
+        _grey_ticks = {t: {d['ion_number'] for d in self.placement_dependent_matches
+                           if d['ion_type'] == t and not d['peak_also_labelled']}
+                       for t in ('b', 'c', 'y', 'z')}
+        _GREY_TICK = dict(color='#4D4D4D', linewidth=0.8)
 
         # Draw peptide sequence (no boxes, Arial font, size 8)
         # Collect arrow labels for stagger placement
@@ -1074,6 +1173,9 @@ class SpectrumAnnotator:
 
                 # N-terminal ions (b/c) - vertical from middle up, then diagonal up-LEFT
                 # b ions (blue) - longer vertical
+                if bond_pos in _grey_ticks['b'] and bond_pos not in coverage['b']:
+                    ax_seq.plot([x_base, x_base], [0.5, 0.9], **_GREY_TICK)
+                    ax_seq.plot([x_base, x_base - 0.15], [0.9, 1.0], **_GREY_TICK)
                 if bond_pos in coverage['b']:
                     y_top_b = 0.9
                     lw = 2.5 if bond_pos in glycan_ions['b'] else tick_linewidth
@@ -1086,6 +1188,9 @@ class SpectrumAnnotator:
                     _arrow_labels_top.append((x_base + _top_dx, y_top_b + 0.25,
                                               f'{_arr_l}b{bond_pos}{g_tag}', ION_COLORS['b']))
                 # c ions (green) - shorter vertical
+                if bond_pos in _grey_ticks['c'] and bond_pos not in coverage['c']:
+                    ax_seq.plot([x_base, x_base], [0.5, 0.75], **_GREY_TICK)
+                    ax_seq.plot([x_base, x_base - 0.15], [0.75, 0.85], **_GREY_TICK)
                 if bond_pos in coverage['c']:
                     y_top_c = 0.75
                     lw = 2.5 if bond_pos in glycan_ions['c'] else tick_linewidth
@@ -1097,6 +1202,9 @@ class SpectrumAnnotator:
 
                 # C-terminal ions (y/z) - vertical from middle down, then diagonal down-RIGHT
                 # y ions (red) - longer vertical
+                if c_bond in _grey_ticks['y'] and c_bond not in coverage['y']:
+                    ax_seq.plot([x_base, x_base], [0.5, 0.1], **_GREY_TICK)
+                    ax_seq.plot([x_base, x_base + 0.15], [0.1, 0.0], **_GREY_TICK)
                 if c_bond in coverage['y']:
                     y_bot_y = 0.1
                     lw = 2.5 if c_bond in glycan_ions['y'] else tick_linewidth
@@ -1106,6 +1214,9 @@ class SpectrumAnnotator:
                     _arrow_labels_bot.append((x_base + 0.2, y_bot_y - 0.30,
                                               f'y{c_bond}{g_tag}{_arr_r}', ION_COLORS['y']))
                 # z ions (orange) - shorter vertical
+                if c_bond in _grey_ticks['z'] and c_bond not in coverage['z']:
+                    ax_seq.plot([x_base, x_base], [0.5, 0.25], **_GREY_TICK)
+                    ax_seq.plot([x_base, x_base + 0.15], [0.25, 0.15], **_GREY_TICK)
                 if c_bond in coverage['z']:
                     y_bot_z = 0.25
                     lw = 2.5 if c_bond in glycan_ions['z'] else tick_linewidth
@@ -1324,17 +1435,28 @@ class SpectrumAnnotator:
         info_line2 = f"FMR: {fmr.fmr_peaks*100:.1f}%"
         if self.site_unplaced:
             _cands = ', '.join(f'{self.peptide[p - 1]}{p}' for p in self.candidate_positions)
-            info_line2 += (f"    Glycan not placed (candidates {_cands}): "
-                           f"{len(self.placement_dependent)} placement-dependent fragments "
-                           f"not labelled")
-        if self.site_note:
-            info_line2 += f"    {self.site_note}"
+            if self.placement_dependent_chance is not None:
+                _n, _random = self.placement_dependent_chance
+                info_line2 += (f"    Glycan not placed (candidates {_cands}): "
+                               f"{len(self.placement_dependent)} placement-dependent fragments, "
+                               f"{_n} peaks match one under some placement (dark grey), "
+                               f"{_random:.1f} expected by chance")
+            else:
+                info_line2 += (f"    Glycan not placed (candidates {_cands}): "
+                               f"{len(self.placement_dependent)} placement-dependent fragments "
+                               f"not labelled")
 
         if ax_info is not None:
-            ax_info.text(0.5, 0.75, info_line1, ha='center', va='center', fontsize=FZ['info1'],
+            # two lines as before; a caller's note gets a third line of its own
+            _ys = (0.86, 0.5, 0.14) if self.site_note else (0.75, 0.25)
+            ax_info.text(0.5, _ys[0], info_line1, ha='center', va='center', fontsize=FZ['info1'],
                         fontfamily='Arial', transform=ax_info.transAxes)
-            ax_info.text(0.5, 0.25, info_line2, ha='center', va='center', fontsize=FZ['info2'],
+            ax_info.text(0.5, _ys[1], info_line2, ha='center', va='center', fontsize=FZ['info2'],
                         fontfamily='Arial', transform=ax_info.transAxes, color='#555555')
+            if self.site_note:
+                ax_info.text(0.5, _ys[2], self.site_note, ha='center', va='center',
+                             fontsize=FZ['info2'], fontfamily='Arial',
+                             transform=ax_info.transAxes, color='#555555')
 
         # =====================================================================
         # 3. Spectrum Plot
@@ -1396,6 +1518,12 @@ class SpectrumAnnotator:
         # a Y0 and a backbone y ion, the visible color matches the backbone
         # winner y14 (red), which is consistent with the y14 label we will
         # place below.
+        _GREY = '#4D4D4D'
+        _grey_shown = [d for d in self.placement_dependent_matches if not d['peak_also_labelled']]
+        for _d in _grey_shown:
+            ax_spec.vlines(_d['observed_mz'], 0, _d['intensity'] / base_peak * 100,
+                           color=_GREY, linewidth=1.5)
+
         def _vline_order(ion):
             priority = 0 if ion.has_modification else 1
             return (priority, -ion.exp_intensity)
@@ -1437,14 +1565,28 @@ class SpectrumAnnotator:
                 ion,
                 bool(ion.neutral_loss and ion.neutral_loss != 'glyc_full'),
             )
-        for mz, rel_int, label, rot in resolve_peak_labels(
-                cand, max_labels=max_labels,
-                intensity_threshold_pct=intensity_threshold_pct):
+        _placed = resolve_peak_labels(cand, max_labels=max_labels,
+                                      intensity_threshold_pct=intensity_threshold_pct)
+        for mz, rel_int, label, rot in _placed:
             ax_spec.annotate(label, (mz, rel_int),
                             textcoords="offset points", xytext=(0, 5),
                             ha='center', va='bottom', fontsize=FZ['peak'],
                             fontfamily='Arial', color=style[(mz, label)], fontweight='bold',
                             rotation=rot)
+        # Placement-dependent peaks: one grey style, placed after and never instead of the above.
+        # Two fragments on one peak share a label; the table has both.
+        _grey_by_peak: Dict[float, list] = {}
+        for _d in _grey_shown:
+            _grey_by_peak.setdefault(_d['observed_mz'], []).append(_d)
+        _grey_cand = [(mz, ds[0]['intensity'] / base_peak * 100,
+                       ' / '.join(d['label'] for d in sorted(ds, key=lambda d: abs(d['ppm']))))
+                      for mz, ds in _grey_by_peak.items()]
+        for mz, rel_int, label, rot in resolve_peak_labels(
+                _grey_cand, max_labels=max_labels, intensity_threshold_pct=intensity_threshold_pct,
+                blocked=[(m, r) for m, r, _l, _r in _placed]):
+            ax_spec.annotate(label, (mz, rel_int), textcoords="offset points", xytext=(0, 5),
+                             ha='center', va='bottom', fontsize=FZ['peak'], fontfamily='Arial',
+                             color=_GREY, fontweight='normal', rotation=rot)
 
         # 5% line only for HCD (trigger threshold), not for EThcD/ETD
         if self.activation_type == "HCD":
