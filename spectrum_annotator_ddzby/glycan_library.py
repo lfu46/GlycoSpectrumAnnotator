@@ -1117,6 +1117,7 @@ def generate_n_glycan_bions(glycan_comp):
     # --- Composition-dependent disaccharides ---
     if n_A >= 1:
         ions['HexNAc-NeuAc'] = _N + _A + PROTON      # 495.182  (B-3 fragment)
+        ions['Hex-NeuAc'] = _H + _A + PROTON         # 454.156  (B-6 fragment: NeuAc on Gal)
     if n_G >= 1:
         ions['HexNAc-NeuGc'] = _N + _G + PROTON      # 511.177  (B-4 fragment)
         ions['Hex-NeuGc'] = _H + _G + PROTON         # 470.151  (B-10 fragment)
@@ -1134,10 +1135,10 @@ def generate_n_glycan_bions(glycan_comp):
             ions['HexNAc-4Hex'] = _N + 4*_H + PROTON   # 852.298
 
     if gtype in ('complex', 'hybrid'):
-        # Sialyl-LacNAc fragment: NeuAc-Hex-HexNAc (B-3 full)
+        # Sialyl-LacNAc fragment: NeuAc-Hex-HexNAc (B-3 and B-6 full)
         if n_A >= 1 and n_H >= 4:  # Gal exists on antenna
             ions['HexNAc-Hex-NeuAc'] = _N + _H + _A + PROTON  # 657.235
-        # NeuGc-LacNAc fragment (B-4 full)
+        # NeuGc-LacNAc fragment (B-4 and B-10 full)
         if n_G >= 1 and n_H >= 4:
             ions['HexNAc-Hex-NeuGc'] = _N + _H + _G + PROTON  # 673.230
 
@@ -1151,13 +1152,11 @@ def generate_n_glycan_bions(glycan_comp):
     # ========================================================================
 
     if gtype in ('complex', 'hybrid'):
-        # B-6: Disialyl-LacNAc — NeuAc-NeuAc fragment (m/z 454.156)
+        # B-9: a NeuAc-NeuAc unit on Gal (Shen 2021 MOESM4 page 1). Only these two ions show two
+        # linked NeuAc; 454.156 is NeuAc-Hex and appears with any sialylated Gal.
         if n_A >= 2:
-            ions['NeuAc-NeuAc'] = 2*_A - 18.0106 + PROTON   # 583.18 (NeuAc dimer with H2O loss)
-            # Actual disialyl marker is NeuAc-Hex-HexNAc with NeuAc loss = 454.156
-            # This is generated as a specific B-ion: 2*NeuAc - H2O - NeuAc + ...
-            # Use the empirical value from MOESM4
-            ions['Disialyl-marker_454'] = 454.156           # B-6 specific
+            ions['NeuAc-NeuAc'] = 2*_A + PROTON             # 583.198
+            ions['NeuAc-NeuAc-Hex'] = 2*_A + _H + PROTON    # 745.251
 
         # B-8: Sialyl-Lewis-x/a — NeuAc-Fuc-Hex-HexNAc (m/z 803.293)
         if n_A >= 1 and n_F >= 1:
@@ -1167,9 +1166,9 @@ def generate_n_glycan_bions(glycan_comp):
         if n_G >= 1 and n_F >= 1:
             ions['NeuGc-Fuc-Hex-HexNAc'] = _N + _H + _F + _G + PROTON  # 819.288
 
-        # B-12: Lewis-y di-fucosylated — HexNAc-Hex-2Fuc (m/z 658.272)
+        # B-12: Lewis-y di-fucosylated — HexNAc-Hex-2Fuc (m/z 658.256)
         if n_F >= 2:
-            ions['HexNAc-Hex-2Fuc'] = _N + _H + 2*_F + PROTON  # 658.272
+            ions['HexNAc-Hex-2Fuc'] = _N + _H + 2*_F + PROTON  # 658.256
 
         # B-13: LacdiNAc — HexNAc-HexNAc dimer (m/z 407.166)
         # Only when extra HexNAc beyond core+antenna possible (n_N > 4 typically)
@@ -1178,19 +1177,20 @@ def generate_n_glycan_bions(glycan_comp):
             # B-13 also: HexNAc-Hex-HexNAc (m/z 569.219)
             ions['HexNAc-Hex-HexNAc'] = 2*_N + _H + PROTON  # 569.219 (LDN or bisect)
 
-        # B-14: LacdiNAc + Fuc (m/z 553.214)
+        # B-14: LacdiNAc + Fuc (m/z 553.224)
         if n_N >= 4 and n_F >= 1:
-            ions['HexNAc-HexNAc-Fuc'] = 2*_N + _F + PROTON  # 553.214
+            ions['HexNAc-HexNAc-Fuc'] = 2*_N + _F + PROTON  # 553.224
 
         # B-15: NeuAc-LacdiNAc (m/z 698.262)
         if n_N >= 4 and n_A >= 1:
             ions['NeuAc-HexNAc-HexNAc'] = 2*_N + _A + PROTON  # 698.262
 
-        # B-7, B-9: Extended di-sialyl fragments
+        # B-7: NeuAc on Gal and on GlcNAc; B-9: one more NeuAc on the first
         if n_A >= 2:
-            ions['NeuAc-NeuAc-Hex-HexNAc'] = _N + _H + 2*_A + PROTON  # 948.328
+            ions['NeuAc-NeuAc-Hex-HexNAc'] = _N + _H + 2*_A + PROTON  # 948.330
+        if n_A >= 3:
+            ions['3NeuAc-Hex-HexNAc'] = _N + _H + 3*_A + PROTON       # 1239.426
         if n_A >= 2 and n_F >= 1:
-            ions['NeuAc-NeuAc-Fuc-Hex-HexNAc'] = _N + _H + _F + 2*_A + PROTON  # 1239.435
-            ions['NeuAc-Fuc-Hex_intermediate'] = _H + _F + _A - 18.0106 + PROTON  # 583.218
+            ions['NeuAc-NeuAc-Fuc-Hex-HexNAc'] = _N + _H + _F + 2*_A + PROTON  # 1094.388 (not in MOESM4)
 
     return ions
