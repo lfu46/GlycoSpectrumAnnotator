@@ -307,7 +307,7 @@ OXONIUM_IONS_O_GLYCAN = {
     'NeuAc-H2O':        274.0921,
     'NeuAc':            292.1027,
     'HexNAc+':          300.1308,   # HexNAc + H2O + H
-    'HexNAc-Fuc':       350.1340,   # core 1 + Fuc fragment
+    'HexNAc-Fuc':       350.1446,   # core 1 + Fuc fragment
     'HexNAc-Hex':       366.1395,   # T-antigen
     'HexNAc-Hex-Fuc':   512.1974,
     'HexNAc-NeuAc':     495.1821,   # sialyl-Tn

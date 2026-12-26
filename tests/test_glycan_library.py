@@ -309,5 +309,67 @@ class TestCrosslinkFragments:
         assert 'thiol' in stub_names
 
 
+# Elemental formulas of the sugar residues (free sugar minus H2O) and isotope masses (NIST, Atomic
+# Weights and Isotopic Compositions). Written out here on purpose: importing the package's own
+# masses would let one wrong entry pass its own test.
+_ISO = {"C": 12.0, "H": 1.00782503223, "N": 14.00307400443, "O": 15.99491461957}
+_PROTON = 1.00782503223 - 0.000548579909065
+_SUGAR = {"HexNAc": (8, 13, 1, 5), "Hex": (6, 10, 0, 5), "Fuc": (6, 10, 0, 4),
+          "NeuAc": (11, 17, 1, 8), "NeuGc": (11, 17, 1, 9)}
+
+
+def _oxonium_from_formula(waters_lost=0, **sugars):
+    """m/z of the 1+ B-type ion: residue formulas, minus any water lost, plus one proton."""
+    c, h, n, o = (sum(_SUGAR[s][i] * k for s, k in sugars.items()) for i in range(4))
+    h, o = h - 2 * waters_lost, o - waters_lost
+    return c * _ISO["C"] + h * _ISO["H"] + n * _ISO["N"] + o * _ISO["O"] + _PROTON
+
+
+_FORMULA_IONS = {
+    "Hex": (0, dict(Hex=1)), "Fuc": (0, dict(Fuc=1)),
+    "HexNAc": (0, dict(HexNAc=1)), "HexNAc-H2O": (1, dict(HexNAc=1)),
+    "HexNAc-2H2O": (2, dict(HexNAc=1)),
+    "NeuAc": (0, dict(NeuAc=1)), "NeuAc-H2O": (1, dict(NeuAc=1)),
+    "NeuGc": (0, dict(NeuGc=1)), "NeuGc-H2O": (1, dict(NeuGc=1)),
+    "HexNAc-Fuc": (0, dict(HexNAc=1, Fuc=1)),
+    "HexNAc-NeuAc": (0, dict(HexNAc=1, NeuAc=1)),
+    "HexNAc-Hex": (0, dict(HexNAc=1, Hex=1)),
+    "HexNAc-Hex-H2O": (1, dict(HexNAc=1, Hex=1)),
+    "HexNAc-2Hex": (0, dict(HexNAc=1, Hex=2)),
+    "HexNAc-3Hex": (0, dict(HexNAc=1, Hex=3)),
+    "HexNAc-4Hex": (0, dict(HexNAc=1, Hex=4)),
+    "HexNAc-Hex-Fuc": (0, dict(HexNAc=1, Hex=1, Fuc=1)),
+    "HexNAc-Hex-NeuAc": (0, dict(HexNAc=1, Hex=1, NeuAc=1)),
+}
+
+
+@pytest.mark.parametrize("table_name", [
+    "OXONIUM_IONS", "OXONIUM_IONS_EXTENDED", "OXONIUM_IONS_O_GLCNAC",
+    "OXONIUM_IONS_N_GLYCAN", "OXONIUM_IONS_O_GLYCAN"])
+def test_oxonium_tables_match_elemental_formulas(table_name):
+    """Every pure-sugar oxonium ion in every table agrees with its formula within 0.001 Da.
+
+    HexNAc-Fuc in the O-glycan table was 350.1340 until 2026-12-26; the formula gives 350.1446
+    (30 ppm), so a 20 ppm match left the real peak unlabelled.
+    """
+    from spectrum_annotator_ddzby import fragment_calculator   # holds or imports all five
+    table = getattr(fragment_calculator, table_name)
+    checked = [n for n in table if n in _FORMULA_IONS]
+    assert checked, f"no ion of {table_name} was checked"
+    wrong = {}
+    for name in checked:
+        waters_lost, sugars = _FORMULA_IONS[name]
+        want = _oxonium_from_formula(waters_lost, **sugars)
+        if abs(table[name] - want) > 1e-3:
+            wrong[name] = (table[name], round(want, 4))
+    assert not wrong
+
+
+def test_o_glycan_table_holds_the_fucose_ion():
+    """The 350.1446 ion is the O-glycan table's own evidence for HexNAc-Fuc; keep it there."""
+    from spectrum_annotator_ddzby.glycan_library import OXONIUM_IONS_O_GLYCAN
+    assert OXONIUM_IONS_O_GLYCAN["HexNAc-Fuc"] == pytest.approx(
+        _oxonium_from_formula(HexNAc=1, Fuc=1), abs=1e-3)
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
